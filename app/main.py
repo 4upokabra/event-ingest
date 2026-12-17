@@ -14,7 +14,7 @@ from app.clickhouse import ClickHouse, ClickHouseError, ClickHouseUnavailable
 from app.config import Settings, get_settings
 from app.ingest import Ingestor, IngestResult
 from app.metrics import INGEST_RESULTS, MetricsMiddleware, metrics
-from app.schemas import EventIn, IngestResponse, VideoStats
+from app.schemas import EventIn, IngestResponse, VideoPage, VideoSort, VideoStats
 from app.stats import StatsService
 
 
@@ -93,6 +93,31 @@ async def get_stats(
 ) -> VideoStats:
     try:
         return await deps.stats.get(video_id, hours)
+    except ClickHouseUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "storage unavailable") from exc
+
+
+async def list_videos(
+    deps: Deps,
+    hours: Annotated[int, Query(ge=1, le=24 * 7)] = 24,
+    page: Annotated[int, Query(ge=1, le=10_000)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=500)] = 50,
+    sort: VideoSort = VideoSort.VIEWS,
+    order: Annotated[str, Query(pattern="^(asc|desc)$")] = "desc",
+    q: Annotated[str, Query(max_length=64, description="video_id prefix")] = "",
+    min_views: Annotated[int, Query(ge=0)] = 0,
+) -> VideoPage:
+    """Per-video totals for the dashboard, paginated on the server."""
+    try:
+        return await deps.stats.list_videos(
+            hours=hours,
+            page=page,
+            page_size=page_size,
+            sort=sort,
+            descending=order == "desc",
+            prefix=q,
+            min_views=min_views,
+        )
     except ClickHouseUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "storage unavailable") from exc
 
@@ -176,6 +201,7 @@ def create_app(
             tags=["benchmark"],
         )
     app.add_api_route("/stats/{video_id}", get_stats, methods=["GET"], tags=["stats"])
+    app.add_api_route("/videos", list_videos, methods=["GET"], tags=["stats"])
     app.add_api_route("/healthz", healthz, methods=["GET"], tags=["ops"])
     app.add_api_route("/readyz", readyz, methods=["GET"], tags=["ops"])
     app.add_route("/metrics", metrics, include_in_schema=False)

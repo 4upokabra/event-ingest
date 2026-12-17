@@ -16,7 +16,7 @@ from redis.asyncio import Redis
 from app.clickhouse import ClickHouse
 from app.config import Settings
 from app.migrate import migrate
-from app.schemas import EventIn
+from app.schemas import EventIn, VideoSort
 from app.stats import StatsService
 from app.worker import StreamWorker
 
@@ -74,6 +74,28 @@ async def test_worker_writes_and_materialized_view_aggregates(
     assert stats.total_views == 2
     assert stats.total_clicks == 1
     assert stats.avg_rating == 3.0
+
+
+async def test_videos_are_paginated_and_sorted_in_clickhouse(
+    redis: Redis, ch: ClickHouse, settings: Settings
+) -> None:
+    now = datetime.now(UTC)
+    rows = [event(f"pg{i}").to_row(now) for i in range(5) for _ in range(i + 1)]
+    await ch.insert_rows("events", rows)
+    service = StatsService(redis, ch, settings)
+
+    first = await service.list_videos(
+        hours=2, page=1, page_size=2, sort=VideoSort.VIEWS, descending=True,
+        prefix="pg", min_views=2,
+    )  # fmt: skip
+    second = await service.list_videos(
+        hours=2, page=2, page_size=2, sort=VideoSort.VIEWS, descending=True,
+        prefix="pg", min_views=2,
+    )  # fmt: skip
+
+    assert first.total == 4  # pg0 has a single view and is filtered out
+    assert [v.video_id for v in first.items] == ["pg4", "pg3"]
+    assert [v.video_id for v in second.items] == ["pg2", "pg1"]
 
 
 async def test_insert_with_same_token_is_deduplicated(ch: ClickHouse) -> None:
