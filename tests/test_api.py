@@ -156,6 +156,28 @@ async def test_stats_are_cached(client: httpx.AsyncClient, clickhouse: FakeClick
     assert clickhouse.select_calls == 1
 
 
+async def test_videos_page(client: httpx.AsyncClient, clickhouse: FakeClickHouse) -> None:
+    clickhouse.select_result = [
+        {"video_id": "v2", "views": "9", "clicks": "1", "rating_sum": "8",
+         "rating_cnt": "2", "watch_seconds": "90", "total": "41"},
+    ]  # fmt: skip
+
+    response = await client.get("/videos?page=3&page_size=1&sort=avg_rating&order=asc&q=v")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 41
+    assert body["page"] == 3
+    assert body["items"][0] == {
+        "video_id": "v2", "views": 9, "clicks": 1, "avg_rating": 4.0, "watch_seconds": 90,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("query", ["sort=video_id", "order=sideways", "page=0", "page_size=1000"])
+async def test_videos_rejects_bad_params(client: httpx.AsyncClient, query: str) -> None:
+    assert (await client.get(f"/videos?{query}")).status_code == 422
+
+
 async def test_stats_return_503_when_clickhouse_is_down(
     client: httpx.AsyncClient, clickhouse: FakeClickHouse
 ) -> None:
