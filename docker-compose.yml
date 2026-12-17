@@ -52,6 +52,9 @@ services:
     environment:
       <<: *app-env
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+      # Only the API runs several processes; the worker must not inherit this.
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prometheus
+    restart: unless-stopped
     depends_on:
       redis: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
@@ -61,6 +64,7 @@ services:
     build: .
     command: ["python", "-m", "app.worker"]
     environment: *app-env
+    restart: unless-stopped
     depends_on:
       redis: {condition: service_healthy}
       migrate: {condition: service_completed_successfully}
