@@ -2,12 +2,12 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import ORJSONResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from redis.asyncio import Redis
 
 from app.clickhouse import ClickHouse, ClickHouseError, ClickHouseUnavailable
@@ -33,6 +33,27 @@ def get_container(request: Request) -> Container:
 
 
 Deps = Annotated[Container, Depends(get_container)]
+
+
+def inline_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """JSON schema with its $defs inlined. openapi_extra is pasted into the
+    OpenAPI document as is, and "#/$defs/..." would not resolve there
+    (client generators fail on it)."""
+    schema = model.model_json_schema()
+    defs = schema.pop("$defs", {})
+
+    def resolve(node: Any) -> Any:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/$defs/"):
+                return resolve(defs[ref.removeprefix("#/$defs/")])
+            return {key: resolve(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [resolve(item) for item in node]
+        return node
+
+    result: dict[str, Any] = resolve(schema)
+    return result
 
 
 def _ack(status_code: int, result: str, event_id: UUID) -> Response:
@@ -187,7 +208,7 @@ def create_app(
         openapi_extra={
             "requestBody": {
                 "required": True,
-                "content": {"application/json": {"schema": EventIn.model_json_schema()}},
+                "content": {"application/json": {"schema": inline_schema(EventIn)}},
             }
         },
         tags=["events"],
