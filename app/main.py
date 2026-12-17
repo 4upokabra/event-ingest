@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Respo
 from fastapi.responses import ORJSONResponse
 from redis.asyncio import Redis
 
-from app.clickhouse import ClickHouse, ClickHouseUnavailable
+from app.clickhouse import ClickHouse, ClickHouseError, ClickHouseUnavailable
 from app.config import Settings, get_settings
 from app.ingest import Ingestor, IngestResult
 from app.metrics import INGEST_RESULTS, MetricsMiddleware, metrics
@@ -60,9 +60,13 @@ async def post_event(event: EventIn, response: Response, deps: Deps) -> IngestRe
 async def post_event_direct(event: EventIn, deps: Deps) -> IngestResponse:
     """Baseline for the benchmark: one synchronous INSERT per request."""
     try:
-        await deps.clickhouse.insert_rows("events", [event.to_row(datetime.now(UTC))])
+        await deps.clickhouse.insert_rows("events_direct", [event.to_row(datetime.now(UTC))])
     except ClickHouseUnavailable as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "storage unavailable") from exc
+    except ClickHouseError as exc:  # e.g. TOO_MANY_PARTS under per-request inserts
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "storage rejected the insert"
+        ) from exc
     return IngestResponse(status="accepted", event_id=event.event_id)
 
 

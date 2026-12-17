@@ -18,10 +18,10 @@ LOAD_RATE="${LOAD_RATE:-5000}"
 ch() { $COMPOSE exec -T clickhouse clickhouse-client --user "$CH_USER" --password "$CH_PASSWORD" -q "$1"; }
 xlen() { $COMPOSE exec -T redis redis-cli XLEN events:stream | tr -d '\r'; }
 rows_for() { ch "SELECT count() FROM events.events WHERE startsWith(source, '$1_')"; }
-inserts() {
+inserts() {  # table
   ch "SYSTEM FLUSH LOGS" >/dev/null
   ch "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'
-      AND query_kind = 'Insert' AND has(tables, 'events.events')"
+      AND query_kind = 'Insert' AND has(tables, 'events.$1')"
 }
 accepted() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['accepted'])" "results/$1.json"; }
 
@@ -47,13 +47,18 @@ for _ in $(seq 1 120); do curl -sf localhost:8080/readyz >/dev/null && break; sl
 echo "== warm-up"
 k6run warmup 500 10s /events warmup >/dev/null
 
-echo "== 1. direct INSERT vs queue at ${DIRECT_RATE} RPS"
-before=$(inserts); k6run direct "$DIRECT_RATE" 30s /events/direct direct
-direct_inserts=$(( $(inserts) - before ))
-before=$(inserts); k6run queue "$DIRECT_RATE" 30s /events queue
+echo "== 1. queue vs direct INSERT at ${DIRECT_RATE} RPS"
+before=$(inserts events); k6run queue "$DIRECT_RATE" 30s /events queue
 wait_drained queue "$(accepted queue)" 60 >/dev/null
-queue_inserts=$(( $(inserts) - before ))
-echo "{\"direct_inserts\": $direct_inserts, \"queue_inserts\": $queue_inserts}" > results/inserts.json
+queue_inserts=$(( $(inserts events) - before ))
+before=$(inserts events_direct); k6run direct "$DIRECT_RATE" 30s /events/direct direct
+direct_inserts=$(( $(inserts events_direct) - before ))
+direct_parts=$(ch "SELECT count() FROM system.parts WHERE database = 'events' AND table = 'events_direct' AND active")
+echo "{\"direct_inserts\": $direct_inserts, \"queue_inserts\": $queue_inserts, \"direct_active_parts\": $direct_parts}" \
+  > results/inserts.json
+# Requests that nginx already timed out are still being processed by the API: drop them.
+$COMPOSE restart api >/dev/null
+for _ in $(seq 1 60); do curl -sf localhost:8080/readyz >/dev/null && break; sleep 1; done
 
 echo "== 2. queue at ${LOAD_RATE} RPS, worker restarted at 30 s"
 ( sleep 30 && $COMPOSE restart -t 30 worker >/dev/null 2>&1 ) &
