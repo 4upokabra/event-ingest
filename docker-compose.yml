@@ -103,7 +103,7 @@ services:
     volumes:
       - ./loadtest:/scripts:ro
       - ./results:/results
-    depends_on: [nginx]
+    depends_on: [nginx]  # bench.sh runs it with --no-deps
 
 volumes:
   redis-data:

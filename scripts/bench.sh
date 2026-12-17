@@ -29,7 +29,9 @@ accepted() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['ac
 k6run() {  # name rate duration path tag [raw]
   local out=()
   [[ "${6:-}" == "raw" ]] && out=(--out "json=/results/$1.raw.json.gz")
-  $COMPOSE run --rm -e NAME="$1" -e RATE="$2" -e DURATION="$3" -e EVENTS_PATH="$4" -e TAG="$5" \
+  # --no-deps: otherwise `run` starts the k6 service's dependencies, and through
+  # depends_on that would bring a stopped ClickHouse back up in the middle of a test.
+  $COMPOSE run --rm --no-deps -e NAME="$1" -e RATE="$2" -e DURATION="$3" -e EVENTS_PATH="$4" -e TAG="$5" \
     k6 run --quiet "${out[@]}" /scripts/events.js
 }
 
@@ -103,6 +105,6 @@ while (( SECONDS - t0 < up_at + 180 )); do
   sleep 2
 done
 echo "{\"accepted\": $expected, \"in_clickhouse\": $(rows_for chaos), \"clickhouse_up_at_s\": $up_at, \"recovered_after_s\": \"$recovered\"}" \
-  > results/chaos.json
+  > results/chaos-consistency.json
 
 echo "== done"

@@ -130,7 +130,7 @@ def main(results: Path) -> None:
     )
     inserts = load("inserts")
     restart = load("restart-consistency")
-    chaos = load("chaos")
+    chaos = load("chaos-consistency")
     plot_capacity(results, capacity)
     plot_load(results, "restart")
     plot_chaos(results)
