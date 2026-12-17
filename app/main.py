@@ -3,9 +3,11 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.responses import ORJSONResponse
+from pydantic import ValidationError
 from redis.asyncio import Redis
 
 from app.clickhouse import ClickHouse, ClickHouseError, ClickHouseUnavailable
@@ -33,16 +35,30 @@ def get_container(request: Request) -> Container:
 Deps = Annotated[Container, Depends(get_container)]
 
 
-async def post_event(event: EventIn, response: Response, deps: Deps) -> IngestResponse:
+def _ack(status_code: int, result: str, event_id: UUID) -> Response:
+    body = b'{"status":"' + result.encode() + b'","event_id":"' + str(event_id).encode() + b'"}'
+    return Response(body, status_code=status_code, media_type="application/json")
+
+
+async def post_event(request: Request, deps: Deps) -> Response:
+    """Hot path, so it skips two FastAPI conveniences (see the benchmark):
+    the body is validated by pydantic-core straight from bytes instead of
+    stdlib json -> dict -> model, and the answer is written as bytes instead of
+    validating and serializing a response model."""
+    try:
+        event = EventIn.model_validate_json(await request.body())
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        return ORJSONResponse({"detail": errors}, status_code=422)
+
     result = await deps.ingestor.ingest(event, datetime.now(UTC))
     INGEST_RESULTS.labels(result.value).inc()
     match result:
         case IngestResult.ACCEPTED:
-            return IngestResponse(status="accepted", event_id=event.event_id)
+            return _ack(status.HTTP_202_ACCEPTED, "accepted", event.event_id)
         case IngestResult.DUPLICATE:
             # Not an error for the client: the event is already with us.
-            response.status_code = status.HTTP_200_OK
-            return IngestResponse(status="duplicate", event_id=event.event_id)
+            return _ack(status.HTTP_200_OK, "duplicate", event.event_id)
         case IngestResult.RATE_LIMITED:
             raise HTTPException(
                 status.HTTP_429_TOO_MANY_REQUESTS,
@@ -134,7 +150,21 @@ def create_app(
         post_event,
         methods=["POST"],
         status_code=status.HTTP_202_ACCEPTED,
-        responses={200: {"description": "Duplicate event_id, ignored"}, 429: {}, 503: {}},
+        response_model=None,
+        responses={
+            202: {"model": IngestResponse, "description": "Accepted"},
+            200: {"model": IngestResponse, "description": "Duplicate event_id, ignored"},
+            422: {"description": "Validation error"},
+            429: {"description": "Rate limit for the source"},
+            503: {"description": "Queue is full (backpressure)"},
+        },
+        # The body is read by hand, so describe it for /docs explicitly.
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": EventIn.model_json_schema()}},
+            }
+        },
         tags=["events"],
     )
     if settings.enable_direct_endpoint:
