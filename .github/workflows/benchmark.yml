@@ -1,0 +1,49 @@
+name: Benchmark
+
+# Manual run: the whole stack in docker compose on a GitHub runner, k6 load,
+# a worker restart under load and a ClickHouse outage. Results are in the job
+# summary and in the "benchmark-results" artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      load_rate:
+        description: "Target RPS for the main load test"
+        default: "5000"
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install matplotlib==3.9.3
+      - name: Runner
+        run: |
+          echo "### Runner: $(nproc) vCPU, $(free -g | awk '/Mem/{print $2}') GB RAM" >> "$GITHUB_STEP_SUMMARY"
+      - name: Start the stack
+        run: |
+          cp .env.example .env
+          docker compose up -d --build
+      - name: Run scenarios
+        env:
+          LOAD_RATE: ${{ inputs.load_rate }}
+        run: ./scripts/bench.sh
+      - name: Report
+        run: |
+          python scripts/report.py results
+          cat results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail=200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: |
+            results/*.json
+            results/*.csv
+            results/*.png
+            results/*.md
