@@ -186,6 +186,14 @@ async def test_stats_return_503_when_clickhouse_is_down(
     assert response.status_code == 503
 
 
+def test_openapi_has_no_dangling_refs() -> None:
+    import json
+
+    document = json.dumps(create_app().openapi())
+    assert "#/$defs/" not in document  # generated clients cannot resolve these
+    assert '"event_type"' in document
+
+
 async def test_health_and_metrics(client: httpx.AsyncClient) -> None:
     await client.post("/events", json=make_event())
 
