@@ -54,3 +54,17 @@ jobs:
       - run: pip install -e ".[dev]"
       # Unit tests run against real Redis here (not fakeredis), integration tests against ClickHouse.
       - run: pytest -v
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: event-ingest:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

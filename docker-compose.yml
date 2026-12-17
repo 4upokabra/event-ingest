@@ -1,0 +1,106 @@
+x-app-env: &app-env
+  INGEST_REDIS_URL: redis://redis:6379/0
+  INGEST_CLICKHOUSE_URL: http://clickhouse:8123
+  INGEST_CLICKHOUSE_USER: ${CLICKHOUSE_USER:-ingest}
+  INGEST_CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
+  INGEST_RATE_LIMIT_PER_SECOND: ${INGEST_RATE_LIMIT_PER_SECOND:-1000}
+  INGEST_MAX_STREAM_LENGTH: ${INGEST_MAX_STREAM_LENGTH:-2000000}
+  INGEST_DEDUP_TTL_SECONDS: ${INGEST_DEDUP_TTL_SECONDS:-86400}
+  INGEST_STATS_CACHE_TTL_SECONDS: ${INGEST_STATS_CACHE_TTL_SECONDS:-30}
+  INGEST_BATCH_MAX_SIZE: ${INGEST_BATCH_MAX_SIZE:-1000}
+  INGEST_BATCH_MAX_WAIT_SECONDS: ${INGEST_BATCH_MAX_WAIT_SECONDS:-1.0}
+  INGEST_ENABLE_DIRECT_ENDPOINT: ${INGEST_ENABLE_DIRECT_ENDPOINT:-true}
+
+services:
+  redis:
+    image: redis:7.4-alpine
+    # AOF with fsync every second: at most ~1 s of accepted events is at risk if Redis crashes.
+    # noeviction: when memory runs out, writes fail loudly instead of dropping dedup keys.
+    command: >
+      redis-server --appendonly yes --appendfsync everysec
+      --maxmemory 1gb --maxmemory-policy noeviction
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    environment:
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-ingest}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change-me}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile: {soft: 262144, hard: 262144}
+    volumes: [clickhouse-data:/var/lib/clickhouse]
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" -q 'SELECT 1'"]
+      interval: 2s
+      retries: 60
+
+  migrate:
+    build: .
+    command: ["python", "-m", "app.migrate"]
+    environment: *app-env
+    depends_on:
+      clickhouse: {condition: service_healthy}
+    restart: "no"
+
+  api:
+    build: .
+    environment:
+      <<: *app-env
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-4}
+    depends_on:
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    stop_grace_period: 25s
+
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    depends_on:
+      redis: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    # The worker flushes its batch on SIGTERM; give it time before SIGKILL.
+    stop_grace_period: 30s
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports: ["8080:80"]
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api: {condition: service_healthy}
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    ports: ["9090:9090"]
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    ports: ["${GRAFANA_PORT:-3000}:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+
+  # Load generator, started only by `make bench` / scripts/bench.sh.
+  k6:
+    image: grafana/k6:0.55.0
+    profiles: ["bench"]
+    volumes:
+      - ./loadtest:/scripts:ro
+      - ./results:/results
+    depends_on: [nginx]
+
+volumes:
+  redis-data:
+  clickhouse-data:
