@@ -117,6 +117,7 @@ async def test_direct_endpoint_inserts_one_row(
     client: httpx.AsyncClient, clickhouse: FakeClickHouse
 ) -> None:
     response = await client.post("/events/direct", json=make_event(video_id="v9"))
+    # FakeClickHouse ignores the table name; the real target is events_direct.
 
     assert response.status_code == 201
     assert clickhouse.rows[0]["video_id"] == "v9"

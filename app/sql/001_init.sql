@@ -24,6 +24,10 @@ TTL toDateTime(ts) + INTERVAL 90 DAY
 -- Remember the last 1000 insert tokens: a retried batch is not written twice.
 SETTINGS non_replicated_deduplication_window = 1000;
 
+-- Target of POST /events/direct (benchmark baseline): kept apart so that the
+-- "too many parts" it causes does not break inserts into the main table.
+CREATE TABLE IF NOT EXISTS {db}.events_direct AS {db}.events;
+
 -- Hourly aggregates. SummingMergeTree adds rows with the same key together
 -- during background merges, so reads still use sum() ... GROUP BY.
 CREATE TABLE IF NOT EXISTS {db}.video_stats_hourly
