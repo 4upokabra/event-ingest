@@ -46,7 +46,9 @@ from app.metrics import (
 log = logging.getLogger("worker")
 
 MAINTENANCE_INTERVAL = 5.0
-MAX_BACKOFF = 30.0
+# Retries while ClickHouse is down. A longer cap is gentler on a recovering
+# server but delays delivery after it is back (30 s cap: ~18 s in the benchmark).
+MAX_BACKOFF = 10.0
 MAX_BLOCK = 1.0
 
 
@@ -208,7 +210,10 @@ class StreamWorker:
         pending = int(summary["pending"])
         oldest = summary["min"] if pending else info.get("last-delivered-id")
         if oldest is not None and _text(oldest) != "0-0":
-            await self._redis.xtrim(stream, minid=_text(oldest), approximate=True)
+            # "~" trims whole radix-tree nodes only (cheap). Without LIMIT, Redis caps an
+            # approximate trim at 100 * stream-node-max-entries = 10k entries per call,
+            # which falls behind at 5k RPS; LIMIT 0 lifts the cap.
+            await self._redis.xtrim(stream, minid=_text(oldest), approximate=True, limit=0)
 
         STREAM_PENDING.set(pending)
         STREAM_LENGTH.set(await self._redis.xlen(stream))
