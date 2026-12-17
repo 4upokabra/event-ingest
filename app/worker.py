@@ -203,13 +203,12 @@ class StreamWorker:
         info = next((g for g in groups if _text(g["name"]) == group), None)
         if info is None:
             return
-        pending = int(info["pending"])
-        if pending:
-            summary = await self._redis.xpending(stream, group)
-            keep_from = _text(summary["min"])
-        else:
-            keep_from = _text(info["last-delivered-id"])
-        await self._redis.xtrim(stream, minid=keep_from, approximate=True)
+        # XPENDING is the source of truth for unacknowledged entries.
+        summary = await self._redis.xpending(stream, group)
+        pending = int(summary["pending"])
+        oldest = summary["min"] if pending else info.get("last-delivered-id")
+        if oldest is not None and _text(oldest) != "0-0":
+            await self._redis.xtrim(stream, minid=_text(oldest), approximate=True)
 
         STREAM_PENDING.set(pending)
         STREAM_LENGTH.set(await self._redis.xlen(stream))
