@@ -69,6 +69,29 @@ class HourlyStat(BaseModel):
     watch_seconds: int
 
 
+class VideoSort(StrEnum):
+    VIEWS = "views"
+    CLICKS = "clicks"
+    AVG_RATING = "avg_rating"
+    WATCH_SECONDS = "watch_seconds"
+
+
+class VideoSummary(BaseModel):
+    video_id: str
+    views: int
+    clicks: int
+    avg_rating: float | None
+    watch_seconds: int
+
+
+class VideoPage(BaseModel):
+    items: list[VideoSummary]
+    page: int
+    page_size: int
+    total: int
+    hours: int
+
+
 class VideoStats(BaseModel):
     video_id: str
     hours: int
