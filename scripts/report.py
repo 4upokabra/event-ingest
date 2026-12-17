@@ -54,7 +54,7 @@ def plot_load(results: Path, name: str) -> None:
     ax2.set_ylabel("requests per second")
     ax2.set_ylim(0, max(rps) * 1.3)
     fig.legend(loc="upper right")
-    ax.set_title(f"POST /events through nginx, {name}")
+    ax.set_title(f"POST /events через nginx: {name}, задержка по секундам")
     fig.tight_layout()
     fig.savefig(results / f"{name}-latency.png", dpi=120)
 
@@ -86,37 +86,75 @@ def plot_chaos(results: Path) -> None:
     fig.savefig(results / "chaos.png", dpi=120)
 
 
+def plot_capacity(results: Path, runs: list[dict]) -> None:
+    target = [r["target_rps"] for r in runs]
+    fig, ax = plt.subplots(figsize=(10, 4.5))
+    for key, label, color in (
+        ("p50_ms", "p50", "#00798c"),
+        ("p95_ms", "p95", "#d1495b"),
+        ("p99_ms", "p99", "#edae49"),
+    ):
+        ax.plot(target, [r[key] for r in runs], marker="o", label=label, color=color)
+    ax.axhline(10, color="#333", linestyle="--", linewidth=1)
+    ax.text(target[0], 11, " цель: p95 < 10 мс", fontsize=9)
+    ax.set_yscale("log")
+    ax.set_xlabel("заданная нагрузка, RPS")
+    ax.set_ylabel("задержка, мс (log)")
+    ax.grid(alpha=0.3, which="both")
+    ax.legend()
+    ax.set_title("POST /events через nginx: задержка от нагрузки")
+    fig.tight_layout()
+    fig.savefig(results / "capacity.png", dpi=120)
+
+
+def row(label: str, r: dict) -> str:
+    return (
+        f"| {label} | {r['target_rps']} | {r['rps']} | {r['p50_ms']:.2f} | {r['p95_ms']:.2f} | "
+        f"{r['p99_ms']:.2f} | {r['failed_rate'] * 100:.2f}% |"
+    )
+
+
+HEADER = [
+    "| Сценарий | Цель, RPS | Факт, RPS | p50, мс | p95, мс | p99, мс | Ошибки |",
+    "|---|---|---|---|---|---|---|",
+]
+
+
 def main(results: Path) -> None:
-    runs = {
-        n: json.loads((results / f"{n}.json").read_text())
-        for n in ("direct", "queue", "load", "chaos")
-    }
-    inserts = json.loads((results / "inserts.json").read_text())
-    load = json.loads((results / "load-consistency.json").read_text())
-    chaos = json.loads((results / "chaos.json").read_text())
-    plot_load(results, "load")
+    def load(name: str) -> dict:
+        return json.loads((results / f"{name}.json").read_text())
+
+    capacity = sorted(
+        (json.loads(f.read_text()) for f in results.glob("capacity-*.json")),
+        key=lambda r: r["target_rps"],
+    )
+    inserts = load("inserts")
+    restart = load("restart-consistency")
+    chaos = load("chaos")
+    plot_capacity(results, capacity)
+    plot_load(results, "restart")
     plot_chaos(results)
 
-    def row(label: str, r: dict) -> str:
-        return (
-            f"| {label} | {r['target_rps']} | {r['rps']} | {r['p50_ms']:.2f} | {r['p95_ms']:.2f} | "
-            f"{r['p99_ms']:.2f} | {r['failed_rate'] * 100:.2f}% | {r['dropped_iterations']} |"
-        )
-
     lines = [
-        "| Сценарий | Цель, RPS | Факт, RPS | p50, мс | p95, мс | p99, мс "
-        "| Ошибки | Не отправлено k6 |",
-        "|---|---|---|---|---|---|---|---|",
-        row("Прямой INSERT на запрос", runs["direct"]),
-        row("Очередь + батчи", runs["queue"]),
-        row("Очередь + батчи, высокая нагрузка", runs["load"]),
+        "### Очередь против прямой записи",
         "",
-        f"INSERT-запросов в ClickHouse: прямая запись {inserts['direct_inserts']}, "
-        f"очередь {inserts['queue_inserts']}.",
+        *HEADER,
+        row("Очередь + батчи", load("queue")),
+        row("Прямой INSERT на запрос", load("direct")),
         "",
-        f"Нагрузка с перезапуском воркера: принято {load['accepted']}, "
-        f"в ClickHouse {load['in_clickhouse']}, "
-        f"догрузка заняла {load['drain_seconds_after_load']} с.",
+        f"INSERT-запросов в ClickHouse: очередь {inserts['queue_inserts']}, "
+        f"прямая запись {inserts['direct_inserts']}; активных кусков в таблице прямой записи "
+        f"после теста: {inserts['direct_active_parts']}.",
+        "",
+        "### Мощность",
+        "",
+        *HEADER,
+        *(row("Очередь", r) for r in capacity),
+        "",
+        "### Без потерь",
+        "",
+        f"Перезапуск воркера под нагрузкой: принято {restart['accepted']}, "
+        f"в ClickHouse {restart['in_clickhouse']}, догрузка {restart['drained_after_s']} с.",
         "",
         f"ClickHouse выключен: принято {chaos['accepted']}, в ClickHouse {chaos['in_clickhouse']}, "
         f"догружено через {chaos['recovered_after_s']} с после старта ClickHouse.",

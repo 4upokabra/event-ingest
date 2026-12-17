@@ -5,7 +5,7 @@
 // constant-arrival-rate keeps the request rate fixed even when the server
 // slows down (open model), so latency is not hidden by a slower client.
 import http from 'k6/http';
-import { check } from 'k6';
+import exec from 'k6/execution';
 import { Counter } from 'k6/metrics';
 
 const BASE = __ENV.BASE_URL || 'http://nginx';
@@ -17,10 +17,13 @@ const TAG = __ENV.TAG || 'bench'; // goes into `source`, so rows can be counted 
 const SOURCES = parseInt(__ENV.SOURCES || '20', 10); // rate limit is per source
 
 const accepted = new Counter('events_accepted');
+const PARAMS = { headers: { 'Content-Type': 'application/json' } };
+// Random per run, so two runs never produce the same event_id.
+const RUN_ID = Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
 
 export const options = {
   discardResponseBodies: true,
-  systemTags: ['status', 'method', 'expected_response'],
+  systemTags: ['status'],
   summaryTrendStats: ['avg', 'med', 'p(90)', 'p(95)', 'p(99)', 'max'],
   scenarios: {
     ingest: {
@@ -34,28 +37,22 @@ export const options = {
   },
 };
 
-function uuid4() {
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-  });
+// The generator shares CPU with the service on one machine, so each request
+// is built as cheaply as possible: a unique UUID from the global iteration
+// number and a template string instead of JSON.stringify.
+function eventId() {
+  const n = exec.scenario.iterationInTest.toString(16).padStart(12, '0');
+  return `${RUN_ID}-0000-4000-8000-${n}`;
 }
 
 export default function () {
-  const body = JSON.stringify({
-    event_id: uuid4(),
-    event_type: Math.random() < 0.8 ? 'view' : 'click',
-    source: `${TAG}_${__VU % SOURCES}`,
-    video_id: `video_${Math.floor(Math.random() * 1000)}`,
-    watch_seconds: Math.floor(Math.random() * 600),
-    rating: Math.random() < 0.3 ? 1 + Math.floor(Math.random() * 5) : null,
-  });
-  const res = http.post(`${BASE}${PATH}`, body, {
-    headers: { 'Content-Type': 'application/json' },
-  });
-  const ok = res.status === 202 || res.status === 201;
-  if (ok) accepted.add(1);
-  check(res, { accepted: () => ok });
+  const rating = Math.random() < 0.3 ? `,"rating":${1 + ((Math.random() * 5) | 0)}` : '';
+  const body =
+    `{"event_id":"${eventId()}","event_type":"${Math.random() < 0.8 ? 'view' : 'click'}",` +
+    `"source":"${TAG}_${__VU % SOURCES}","video_id":"video_${(Math.random() * 1000) | 0}",` +
+    `"watch_seconds":${(Math.random() * 600) | 0}${rating}}`;
+  const res = http.post(`${BASE}${PATH}`, body, PARAMS);
+  if (res.status === 202 || res.status === 201) accepted.add(1);
 }
 
 export function handleSummary(data) {
