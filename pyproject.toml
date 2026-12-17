@@ -15,7 +15,7 @@ dependencies = [
     "gunicorn==23.0.0",
     "pydantic==2.10.4",
     "pydantic-settings==2.7.1",
-    "redis==5.2.1",
+    "redis[hiredis]==5.2.1",
     "httpx==0.28.1",
     "orjson==3.10.13",
     "prometheus-client==0.21.1",
